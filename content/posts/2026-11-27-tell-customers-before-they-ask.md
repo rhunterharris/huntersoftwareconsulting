@@ -1,5 +1,5 @@
 +++
-date = '2026-11-27T21:00:00-05:00'
+date = '2026-11-27T10:00:00-05:00'
 draft = false
 title = "Tell Customers Before They Ask"
 tags = []
