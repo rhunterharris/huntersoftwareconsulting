@@ -3,24 +3,40 @@ on:
   push:
     branches:
       - main
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
 permissions:
   contents: read
-  pages: write
-  id-token: write
 concurrency:
-  group: pages
+  group: ${{ github.event_name == 'pull_request' && format('pages-pr-{0}', github.event.pull_request.number) || 'pages' }}
   cancel-in-progress: false
 defaults:
   run:
     shell: bash
 jobs:
+  configure:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: read
+    outputs:
+      base_url: ${{ steps.pages.outputs.base_url }}
+    steps:
+      - name: Setup Pages
+        id: pages
+        uses: actions/configure-pages@v5
   build:
+    needs: configure
+    # The Pages configuration job is skipped on PRs.
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || needs.configure.result == 'success') }}
     runs-on: ubuntu-latest
     env:
       DART_SASS_VERSION: 1.97.2
       GO_VERSION: 1.25.5
       HUGO_VERSION: 0.154.4
+      SITE_BASE_URL: ${{ needs.configure.outputs.base_url && format('{0}/', needs.configure.outputs.base_url) || 'https://huntersoftwareconsulting.com/' }}
       TZ: Europe/Oslo
     steps:
       - name: Checkout
@@ -28,14 +44,13 @@ jobs:
         with:
           submodules: recursive
           fetch-depth: 0
+      - name: Test site tooling
+        run: python3 -m unittest discover -s tests -p 'test_*.py' -v
       - name: Setup Go
         uses: actions/setup-go@v6
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: false
-      - name: Setup Pages
-        id: pages
-        uses: actions/configure-pages@v5
       - name: Create directory for user-specific executable files
         run: |
           mkdir -p "${HOME}/.local"
@@ -73,10 +88,10 @@ jobs:
           hugo \
             --gc \
             --minify \
-            --baseURL "${{ steps.pages.outputs.base_url }}/" \
+            --baseURL "$SITE_BASE_URL" \
             --cacheDir "${{ runner.temp }}/hugo_cache"
       - name: Validate generated pages
-        run: python3 scripts/check_site.py public --base-url "${{ steps.pages.outputs.base_url }}/"
+        run: python3 scripts/check_site.py public --base-url "$SITE_BASE_URL"
       - name: Cache save
         id: cache-save
         uses: actions/cache/save@v5
@@ -84,10 +99,15 @@ jobs:
           path: ${{ runner.temp }}/hugo_cache
           key: ${{ steps.cache-restore.outputs.cache-primary-key }}
       - name: Upload artifact
+        if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v4
         with:
           path: ./public
   deploy:
+    if: github.event_name != 'pull_request'
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

@@ -1,7 +1,23 @@
 #!/bin/sh
-# Build the site and run the same checks CI runs before deploy, so a bad link,
-# heading or title fails at commit time, not at deploy (Hunter, 2026-11-08).
+# Check the working-tree build only when its sources match the staged inputs.
 set -e
+set -- 'hugo.*' 'config.*' config content data layouts assets static themes i18n \
+    resources go.mod go.sum package.json package-lock.json .gitmodules .gitignore \
+    scripts/check_site.py
+unstaged=$(git diff --name-only --ignore-submodules=none -- "$@")
+untracked=$(git ls-files --others --exclude-standard -- "$@")
+if [ -n "$unstaged" ] || [ -n "$untracked" ]; then
+    echo 'pre-commit: Hugo builds from the working tree, which differs from the staged site inputs.' >&2
+    if [ -n "$unstaged" ]; then
+        printf 'Unstaged changes:\n%s\n' "$unstaged" >&2
+    fi
+    if [ -n "$untracked" ]; then
+        printf 'Untracked inputs:\n%s\n' "$untracked" >&2
+    fi
+    echo 'Stage the intended inputs or set aside unstaged and untracked changes, then retry.' >&2
+    echo 'For a changed theme, check that its checkout is clean and matches the staged submodule commit.' >&2
+    exit 1
+fi
 out=$(mktemp -d "${TMPDIR:-/tmp}/hsc-precommit.XXXXXX")
 trap 'rm -rf "$out"' EXIT
 command -v hugo >/dev/null || { echo "pre-commit: hugo not found; install Hugo Extended to commit" >&2; exit 1; }

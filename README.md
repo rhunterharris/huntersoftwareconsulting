@@ -11,7 +11,7 @@ python3 scripts/check_site.py public
 python3 scripts/preview.py --directory public --port 1318
 ```
 
-Run `git config core.hooksPath .githooks` once per clone: the pre-commit hook builds the site and runs `scripts/check_site.py`, so a failure shows at commit time rather than at deploy.
+Run `git config core.hooksPath .githooks` once per clone to enable the pre-commit check. It runs Hugo and `scripts/check_site.py` from the working tree with the themes already initialized. The hook stops if tracked site inputs differ from the index, including changed or dirty theme submodules, or if it finds non-ignored untracked site inputs. Stage the intended changes or set the remaining edits aside before retrying. Pull request CI builds from a fresh checkout and validates the proposed changes.
 
 Open http://127.0.0.1:1318/. Rebuild and refresh after changing source. The preview binds only to loopback, disables browser caching, and returns the site's custom page with HTTP 404 for unknown paths.
 
@@ -45,4 +45,10 @@ Content changes appear on the next build; no template edits are needed.
 
 `scripts/check_site.py` checks generated links, anchors, metadata, heading structure, image alternative text, JSON-LD relationships, sitemap exclusions and contact destinations, using only Python's standard library. Compare against a previous build with `--baseline /path/to/previous/public`; write JSON with `--json /path/to/checks.json`.
 
-`.github/workflows/hugo.yml` builds and validates on pushes to `main` and on manual dispatch, then deploys to GitHub Pages.
+The tooling tests use Python's standard library and run without Hugo or external network access.
+
+```sh
+python3 -m unittest discover -s tests -p 'test_*.py' -v
+```
+
+`.github/workflows/hugo.yml` runs the tooling tests, builds with Hugo, and validates the generated site on pull requests targeting `main`. Pull request builds use the production base URL. Pushes to `main` and manual runs perform the same checks with the GitHub Pages base URL, then deploy to GitHub Pages.

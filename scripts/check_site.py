@@ -236,23 +236,28 @@ def main():
         baseline_count = len(before)
         for missing in sorted(before - pages.keys()):
             fail(missing, 'previous HTML route removed')
-    for target in ('pages/services/index.html', 'pages/about-me/index.html'):
-        page = pages.get(Path(target))
+    services_path = Path('pages/services/index.html')
+    for target in (services_path, Path('pages/about-me/index.html')):
+        page = pages.get(target)
+        if page is None:
+            fail(target, 'required route missing')
+            continue
         modified = None
-        if page and page.schemas:
+        if page.schemas:
             try:
                 modified = next(node.get('dateModified', '')[:10] for node in json.loads(page.schemas[0])['@graph'] if node['@type'] == 'WebPage')
             except (ValueError, KeyError, StopIteration):
                 pass
-        if not page or not modified or modified not in page.times:
+        if not modified or modified not in page.times:
             fail(target, 'missing visible revision date')
-    services = pages[Path('pages/services/index.html')]
-    if not any(ref.startswith('mailto:hunter@huntersoftwareconsulting.com') for ref in services.references):
-        fail('services', 'email route missing')
-    if not any(ref.startswith('https://calendly.com/rhunterharris/20-minute-consultation') for ref in services.references):
-        fail('services', 'booking route missing')
-    if not any('beehiiv.com/products/the-product-tech-scorecard' in ref for ref in services.references):
-        fail('services', 'existing scorecard route missing')
+    services = pages.get(services_path)
+    if services is not None:
+        if not any(ref.startswith('mailto:hunter@huntersoftwareconsulting.com') for ref in services.references):
+            fail('services', 'email route missing')
+        if not any(ref.startswith('https://calendly.com/rhunterharris/20-minute-consultation') for ref in services.references):
+            fail('services', 'booking route missing')
+        if not any('beehiiv.com/products/the-product-tech-scorecard' in ref for ref in services.references):
+            fail('services', 'existing scorecard route missing')
     result = {'html_files': len(pages), 'content_pages': len(pages)-aliases, 'redirects': aliases,
               'sitemap_urls': len(sitemap_urls), 'internal_references_checked': references_checked,
               'schema_types': dict(schema_types), 'baseline_routes_checked': baseline_count,
