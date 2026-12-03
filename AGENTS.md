@@ -5,7 +5,7 @@ Build and check: `git submodule update --init --recursive && hugo --gc --minify 
 Tooling tests: `python3 -m unittest discover -s tests -p 'test_*.py' -v`. Never commit `public/`.
 
 Deploy: `origin/main` auto-deploys to GitHub Pages via `.github/workflows/hugo.yml`.
-- "Reviewed internal CI and tooling changes may land directly on `main` when the live site stays up (Hunter, 2026-12-02)."
+- *"Reviewed internal CI and tooling changes may land directly on main when the live site stays up (Hunter, 2026-12-02)"*
 - Verify the live site returns HTTP 200 through rollout.
 - Content and layout changes need owner review before deploy.
 
