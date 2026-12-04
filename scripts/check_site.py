@@ -214,16 +214,21 @@ def main():
 
     sitemap_path = root / 'sitemap.xml'
     sitemap_urls = []
+    sitemap_valid = True
     if sitemap_path.exists():
-        doc = ET.parse(sitemap_path)
-        sitemap_urls = [node.text for node in doc.iter() if node.tag.endswith('}loc')]
+        try:
+            doc = ET.parse(sitemap_path)
+            sitemap_urls = [node.text for node in doc.iter() if node.tag.endswith('}loc')]
+        except ET.ParseError as error:
+            sitemap_valid = False
+            fail('sitemap.xml', f'invalid XML: {error}')
         for url in sitemap_urls:
             file = resolve_file(root, url)
             page = pages.get(file.relative_to(root))
             if not page or page.canonicals != [url] or 'refresh' in page.meta or any('noindex' in x for x in page.meta.get('robots', [])):
                 fail('sitemap.xml', f'not an indexable canonical page: {url}')
         expected = {p.canonicals[0] for p in pages.values() if len(p.canonicals) == 1 and 'refresh' not in p.meta and not any('noindex' in x for x in p.meta.get('robots', [])) and '/page/' not in p.canonicals[0]}
-        if set(sitemap_urls) != expected:
+        if sitemap_valid and set(sitemap_urls) != expected:
             fail('sitemap.xml', f'missing or extra canonical entries: {set(sitemap_urls) ^ expected}')
     else:
         fail('sitemap.xml', 'missing')
@@ -246,7 +251,7 @@ def main():
         if page.schemas:
             try:
                 modified = next(node.get('dateModified', '')[:10] for node in json.loads(page.schemas[0])['@graph'] if node['@type'] == 'WebPage')
-            except (ValueError, KeyError, StopIteration):
+            except (ValueError, KeyError, StopIteration, TypeError, AttributeError):
                 pass
         if not modified or modified not in page.times:
             fail(target, 'missing visible revision date')

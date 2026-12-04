@@ -123,3 +123,32 @@ class CheckSiteCLITest(unittest.TestCase):
 
         write_build(self.public, previous_pages)
         self.check_site(self.public, '--baseline', baseline)
+
+    def run_checker(self):
+        process = subprocess.run(
+            [sys.executable, str(CHECKER), str(self.public)],
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(process.returncode, 1)
+        self.assertEqual(process.stderr, '')
+        return json.loads(process.stdout)['errors']
+
+    def test_malformed_structured_data_reports_instead_of_crashing(self):
+        for bad in ('[]', '{"@graph": "x"}', '{"@graph": [1]}'):
+            with self.subTest(schema=bad):
+                write_build(self.public, REQUIRED_PAGES)
+                for route in (SERVICES, ABOUT):
+                    page = self.public / route.strip('/') / 'index.html'
+                    text = page.read_text(encoding='utf-8')
+                    start = text.index('>', text.index('application/ld+json')) + 1
+                    page.write_text(text[:start] + bad + text[text.index('</script>'):], encoding='utf-8')
+                errors = self.run_checker()
+                for route in (SERVICES, ABOUT):
+                    self.assertIn(f'{route.strip("/")}/index.html: missing visible revision date', errors)
+
+    def test_malformed_sitemap_reports_instead_of_crashing(self):
+        write_build(self.public, REQUIRED_PAGES)
+        (self.public / 'sitemap.xml').write_text('<urlset', encoding='utf-8')
+        errors = self.run_checker()
+        self.assertEqual(len(errors), 1)
+        self.assertTrue(errors[0].startswith('sitemap.xml: invalid XML'), errors)
