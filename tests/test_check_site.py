@@ -152,3 +152,31 @@ class CheckSiteCLITest(unittest.TestCase):
         errors = self.run_checker()
         self.assertEqual(len(errors), 1)
         self.assertTrue(errors[0].startswith('sitemap.xml: invalid XML'), errors)
+
+    def test_null_blogposting_headline_reports_instead_of_crashing(self):
+        write_build(self.public, REQUIRED_PAGES, '<a href="/missing/">Missing page</a>')
+        page = self.public / 'index.html'
+        text = page.read_text(encoding='utf-8')
+        start = text.index('>', text.index('application/ld+json')) + 1
+        end = text.index('</script>')
+        schema = json.loads(text[start:end])
+        schema['@graph'].append({
+            '@type': 'BlogPosting', '@id': '#post', 'headline': None,
+            'author': {'@id': '#founder'}, 'publisher': {'@id': '#organization'},
+            'datePublished': REVISION_DATE,
+        })
+        page.write_text(text[:start] + json.dumps(schema) + text[end:], encoding='utf-8')
+        errors = self.run_checker()
+        self.assertEqual(len(errors), 2, errors)
+        self.assertIn('index.html: broken internal reference /missing/', errors)
+        self.assertTrue(any(e.startswith('index.html: invalid structured data contract') for e in errors), errors)
+
+    def test_unknown_sitemap_encoding_reports_instead_of_crashing(self):
+        write_build(self.public, REQUIRED_PAGES, '<a href="/missing/">Missing page</a>')
+        (self.public / 'sitemap.xml').write_text(
+            '<?xml version="1.0" encoding="no-such-encoding"?><urlset/>', encoding='utf-8',
+        )
+        errors = self.run_checker()
+        self.assertEqual(len(errors), 2, errors)
+        self.assertIn('index.html: broken internal reference /missing/', errors)
+        self.assertTrue(any(e.startswith('sitemap.xml: invalid XML') for e in errors), errors)

@@ -209,7 +209,7 @@ def main():
                 assert article['datePublished'][:10] in page.times
                 datetime.fromisoformat(article['datePublished'].replace('Z', '+00:00'))
             schema_types.update(by_type.keys())
-        except (ValueError, KeyError, AssertionError, TypeError) as error:
+        except (ValueError, KeyError, AssertionError, TypeError, AttributeError) as error:
             fail(relative, f'invalid structured data contract: {error}')
 
     sitemap_path = root / 'sitemap.xml'
@@ -219,7 +219,7 @@ def main():
         try:
             doc = ET.parse(sitemap_path)
             sitemap_urls = [node.text for node in doc.iter() if node.tag.endswith('}loc')]
-        except ET.ParseError as error:
+        except (ET.ParseError, LookupError) as error:
             sitemap_valid = False
             fail('sitemap.xml', f'invalid XML: {error}')
         for url in sitemap_urls:
