@@ -46,6 +46,8 @@ jobs:
           fetch-depth: 0
       - name: Test site tooling
         run: python3 -m unittest discover -s tests -p 'test_*.py' -v
+      - name: Check fleet bundle
+        run: python3 -B .agents/skills/fleet/scripts/fleet_check.py
       - name: Setup Go
         uses: actions/setup-go@v6
         with:
