@@ -2,9 +2,17 @@
 """Print exact launch arguments from the fleet bundle's routing data.
 
 Explicit path: --task <type> prints the agent, model, effort, and custody record.
+Each launch line names its launcher: `launch:` is for `orca orchestration worker-start`
+(and `orca agent launch`); `launch (offload sessions start):` is for an Offload session,
+which starts OMP. Pass a line only to its launcher. The custody record keeps
+`provider/model`; that is the record, not a `--model` value for a native agent.
 Alias path: --role <alias> compares the launch account's OMP pin with the bundle.
 A missing or different pin prints a DEGRADED line and exits 3: launch by the
 explicit path instead.
+An account that starts no reviewer (no OMP config file, no OMP install, and no
+Orca session: an Offload compute job, or a compute-only Mac) gets a plain line
+that says the alias is not checked there, and also exits 3: the pin is not
+verified, so check it in the launch session.
 """
 
 import sys
@@ -13,13 +21,15 @@ sys.dont_write_bytecode = True
 
 import argparse  # noqa: E402
 import json  # noqa: E402
+import os  # noqa: E402
+import shutil  # noqa: E402
 from dataclasses import asdict  # noqa: E402
 from pathlib import Path  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import dispatch_custody  # noqa: E402
 
-MISMATCH = 3
+MISMATCH = 3  # the pin is not verified: do not launch through the alias
 
 
 class RoutingError(ValueError):
@@ -66,13 +76,20 @@ def plan_task(routing, task, provider=None, effort=None):
             f"effort {effort!r} is outside the bundle bounds {route['start']} to {route['ceiling']} "
             f"for {task} on {route['model']}"
         )
-    agent = routing["providers"][route["provider"]]["agent"]
-    custody = dispatch_custody.resolve_launch(agent, route["model"], effort)
+    provider = routing["providers"][route["provider"]]
+    agent = tasks[task].get("agent", provider["agent"])
+    model = route["model"]
+    if agent == "omp":
+        # An OMP task launches every route through OMP, never the provider's native agent.
+        if "omp" not in provider:
+            raise RoutingError(f"provider {route['provider']!r} has no OMP provider ID")
+        model = f"{provider['omp']}/{model}"
+    custody = dispatch_custody.resolve_launch(agent, model, effort)
     if agent == "antigravity":
-        launch = ["--agent", agent, "--model", f"{route['model']}-{effort}"]
+        launch = ["--agent", agent, "--model", f"{model}-{effort}"]
     else:
-        launch = ["--agent", agent, "--model", route["model"], "--effort", effort]
-    return {
+        launch = ["--agent", agent, "--model", model, "--effort", effort]
+    plan = {
         "task": task,
         "provider": route["provider"],
         "agent": agent,
@@ -83,24 +100,77 @@ def plan_task(routing, task, provider=None, effort=None):
         "bundle_version": routing["version"],
         "launch_args": launch,
         "custody": asdict(custody),
-    }, custody
+        "launcher": ORCA_LAUNCHER,
+    }
+    if "omp" in provider:
+        plan["offload_args"] = offload_args(f"{provider['omp']}/{route['model']}", effort)
+    return plan, custody
 
 
-def check_role(routing, role, config):
+ORCA_LAUNCHER = "orca orchestration worker-start"
+OFFLOAD_LAUNCHER = "offload sessions start"
+
+
+def offload_args(selector, effort=None):
+    """Return the `offload sessions start` arguments for one OMP model selector.
+
+    An Offload session starts OMP and gives it each `--arg` value. OMP has no
+    `--agent` and no `--effort` flag (it exits 2); its level flag is `--thinking`.
+    A role alias holds its level in the pin, so it gets no level argument.
+    """
+    return ["--model", selector] + ([f"--arg=--thinking={effort}"] if effort else [])
+
+
+OMP_HOME = Path("~/.omp")
+ORCA_SESSION_VARS = ("ORCA_AGENT_SESSION_ID", "ORCA_TERMINAL_HANDLE")
+OFFLOAD_JOB_VAR = "OFFLOAD_UNIT_TAG"
+
+
+def launch_signs(env=None, omp_home=OMP_HOME):
+    """Return the signs that this account can start an OMP reviewer. No sign: a compute-only account.
+
+    An Offload worker account can run a job without OMP or an Orca session.
+    A launch account can start a reviewer.
+    """
+    env = os.environ if env is None else env
+    signs = [f"{name} is set" for name in ORCA_SESSION_VARS if env.get(name)]
+    if Path(omp_home).expanduser().exists():
+        signs.append(f"{omp_home} exists")
+    if shutil.which("omp", path=env.get("PATH")):
+        signs.append("the omp command is on PATH")
+    return signs
+
+
+def check_role(routing, role, config, env=None):
     """Return (plan, custody) when the account pin equals the bundle pin. Raise otherwise."""
     roles = routing["roles"]
     if role not in roles:
         raise RoutingError(f"@{role} is not in bundle v{routing['version']}")
     expected = roles[role]["pin"]
+    hint = ""
     try:
         custody = dispatch_custody.resolve_launch("omp", f"@{role}", config=config)
         actual = f"{custody.provider}/{custody.model}:{custody.effort}"
     except dispatch_custody.CustodyError as error:
         custody, actual = None, f"not configured ({error})"
+        if isinstance(error, dispatch_custody.ConfigMissing):
+            env = os.environ if env is None else env
+            if not launch_signs(env):
+                # An `offload exec` job or a compute-only host: no reviewer
+                # starts here, so an absent pin is not a failure. The pin stays unverified.
+                where = "this Offload job" if env.get(OFFLOAD_JOB_VAR) else "this account"
+                raise NotLaunchAccount(
+                    f"fleet routing: @{role} is not checked in {where}: it has no OMP config file, no OMP "
+                    "install, and no Orca session, so it starts no reviewer. The pin is not verified: run "
+                    "this check in the launch session"
+                )
+            # A launch account with no config file: a real failure.
+            hint = (". The OMP config file does not exist on this account, so the alias cannot be "
+                    "resolved here")
     if actual != expected:
         raise PinMismatch(
             f"fleet routing: DEGRADED: @{role} resolves to {actual} on this account, "
-            f"bundle v{routing['version']} names {expected}"
+            f"bundle v{routing['version']} names {expected}{hint}"
         )
     return {
         "role": role,
@@ -108,11 +178,17 @@ def check_role(routing, role, config):
         "bundle_version": routing["version"],
         "launch_args": ["--agent", "omp", "--model", f"@{role}"],
         "custody": asdict(custody),
+        "launcher": ORCA_LAUNCHER,
+        "offload_args": offload_args(f"@{role}"),
     }, custody
 
 
 class PinMismatch(RoutingError):
     """The launch account pin differs from the bundle."""
+
+
+class NotLaunchAccount(RoutingError):
+    """This account starts no reviewer, so the alias is not checked here. The pin is not verified."""
 
 
 def main(argv=None):
@@ -136,7 +212,7 @@ def main(argv=None):
             if args.provider or args.effort:
                 parser.error("--provider and --effort apply to --task only")
             plan, custody = check_role(routing, args.role.lstrip("@"), args.config)
-    except PinMismatch as error:
+    except (PinMismatch, NotLaunchAccount) as error:
         print(str(error))
         return MISMATCH
     except (RoutingError, dispatch_custody.CustodyError) as error:
@@ -147,6 +223,8 @@ def main(argv=None):
     if args.format in {"both", "markdown"}:
         print(custody.markdown())
         print("launch: " + " ".join(plan["launch_args"]))
+        if "offload_args" in plan:
+            print(f"launch ({OFFLOAD_LAUNCHER}): " + " ".join(plan["offload_args"]))
     return 0
 
 
