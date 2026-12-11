@@ -12,7 +12,7 @@ import json
 from pathlib import Path
 import re
 import sys
-from urllib.parse import unquote, urljoin, urlsplit
+from urllib.parse import parse_qsl, unquote, urljoin, urlsplit
 import xml.etree.ElementTree as ET
 
 
@@ -27,10 +27,13 @@ class Page(HTMLParser):
         self.canonicals = []
         self.references = []
         self.anchors = []
+        self.prose_links = []
         self.images = []
         self.times = []
         self.schemas = []
         self.main_count = 0
+        self.in_main = False
+        self.prose_div_depth = 0
         self.lang = None
         self.active = None
         self.anchor = None
@@ -46,6 +49,10 @@ class Page(HTMLParser):
             self.lang = a.get('lang')
         if tag == 'main':
             self.main_count += 1
+            self.in_main = True
+        if tag == 'div' and self.in_main:
+            if self.prose_div_depth or 'prose' in (a.get('class') or '').split():
+                self.prose_div_depth += 1
         if tag == 'title':
             self.in_title = True
         if re.fullmatch(r'h[1-6]', tag):
@@ -60,6 +67,8 @@ class Page(HTMLParser):
             self.references.append(a['href'])
         if tag == 'a':
             self.anchor = {'href': a.get('href'), 'label': a.get('aria-label', ''), 'text': ''}
+            if self.prose_div_depth and a.get('href'):
+                self.prose_links.append(a['href'])
         if tag in ('script', 'img') and a.get('src'):
             self.references.append(a['src'])
         if tag == 'img':
@@ -80,6 +89,11 @@ class Page(HTMLParser):
             self.schema += data
 
     def handle_endtag(self, tag):
+        if tag == 'main':
+            self.in_main = False
+            self.prose_div_depth = 0
+        if tag == 'div' and self.prose_div_depth:
+            self.prose_div_depth -= 1
         if tag == 'title':
             self.in_title = False
         if re.fullmatch(r'h[1-6]', tag) and self.active is not None:
@@ -241,6 +255,11 @@ def main():
         baseline_count = len(before)
         for missing in sorted(before - pages.keys()):
             fail(missing, 'previous HTML route removed')
+    homepage_path = Path('index.html')
+    if homepage_path not in pages:
+        fail(homepage_path, 'required route missing')
+    elif 'refresh' in pages[homepage_path].meta:
+        fail(homepage_path, 'required homepage is a redirect')
     services_path = Path('pages/services/index.html')
     for target in (services_path, Path('pages/about-me/index.html')):
         page = pages.get(target)
@@ -257,12 +276,20 @@ def main():
             fail(target, 'missing visible revision date')
     services = pages.get(services_path)
     if services is not None:
-        if not any(ref.startswith('mailto:hunter@huntersoftwareconsulting.com') for ref in services.references):
-            fail('services', 'email route missing')
-        if not any(ref.startswith('https://calendly.com/rhunterharris/20-minute-consultation') for ref in services.references):
-            fail('services', 'booking route missing')
-        if not any('beehiiv.com/products/the-product-tech-scorecard' in ref for ref in services.references):
-            fail('services', 'existing scorecard route missing')
+        destinations = [urlsplit(ref) for ref in services.prose_links]
+        tracking = {'utm_source', 'utm_medium', 'utm_campaign'}
+        for expected, allowed_keys, message in (
+            ('mailto:hunter@huntersoftwareconsulting.com', {'subject'}, 'email route missing'),
+            ('https://calendly.com/rhunterharris/20-minute-consultation', tracking, 'booking route missing'),
+            ('https://hunter-software-consulting.beehiiv.com/products/the-product-tech-scorecard', tracking, 'existing scorecard route missing'),
+        ):
+            destination = urlsplit(expected)
+            if not any(
+                parts._replace(query='') == destination
+                and all(key in allowed_keys for key, _ in parse_qsl(parts.query, keep_blank_values=True))
+                for parts in destinations
+            ):
+                fail('services', message)
     result = {'html_files': len(pages), 'content_pages': len(pages)-aliases, 'redirects': aliases,
               'sitemap_urls': len(sitemap_urls), 'internal_references_checked': references_checked,
               'schema_types': dict(schema_types), 'baseline_routes_checked': baseline_count,

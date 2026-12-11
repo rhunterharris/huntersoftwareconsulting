@@ -12,14 +12,18 @@ SERVICES = '/pages/services/'
 ABOUT = '/pages/about-me/'
 REQUIRED_PAGES = {'/': 'Home', SERVICES: 'Services', ABOUT: 'About'}
 REVISION_DATE = '2025-01-02'
-SERVICE_LINKS = '''
-<a href="mailto:hunter@huntersoftwareconsulting.com">Email</a>
-<a href="https://calendly.com/rhunterharris/20-minute-consultation">Book</a>
-<a href="https://www.beehiiv.com/products/the-product-tech-scorecard">Scorecard</a>
+EMAIL = 'mailto:hunter@huntersoftwareconsulting.com'
+BOOKING = 'https://calendly.com/rhunterharris/20-minute-consultation'
+SCORECARD = 'https://hunter-software-consulting.beehiiv.com/products/the-product-tech-scorecard'
+TRACKING = 'utm_source=huntersoftwareconsulting.com&amp;utm_medium=services&amp;utm_campaign=ship-what-sells'
+SERVICE_LINKS = f'''
+<a href="{EMAIL}?subject=Ship%20What%20Sells%20from%20Services%20page">Email</a>
+<a href="{BOOKING}?{TRACKING}">Book</a>
+<a href="{SCORECARD}?{TRACKING}">Scorecard</a>
 '''
 
 
-def write_build(root, pages, home_content=''):
+def write_build(root, pages, home_content='', *, service_links=SERVICE_LINKS, service_cta=''):
     for route, title in pages.items():
         canonical = BASE_URL + route
         schema = {
@@ -32,6 +36,7 @@ def write_build(root, pages, home_content=''):
         }
         path = root / route.strip('/') / 'index.html'
         path.parent.mkdir(parents=True, exist_ok=True)
+        services_body = f'{service_cta}<div class="prose article-body">{service_links}</div>'
         path.write_text(f'''<!doctype html>
 <html lang="en"><head>
 <title>{title}</title>
@@ -50,9 +55,9 @@ def write_build(root, pages, home_content=''):
 </head><body><main>
 <h1 id="heading">{title}</h1>
 <time datetime="{REVISION_DATE}">{REVISION_DATE}</time>
-{SERVICE_LINKS if route == SERVICES else ''}
+{services_body if route == SERVICES else ''}
 {home_content if route == '/' else ''}
-</main></body></html>
+</main><footer><a href="{EMAIL}">Email</a></footer></body></html>
 ''', encoding='utf-8')
     (root / 'share.svg').write_text('<svg xmlns="http://www.w3.org/2000/svg"/>', encoding='utf-8')
     sitemap_entries = ''.join(f'<url><loc>{BASE_URL}{route}</loc></url>' for route in pages)
@@ -90,9 +95,9 @@ class CheckSiteCLITest(unittest.TestCase):
         self.assertEqual(report['html_files'], len(REQUIRED_PAGES))
 
     def test_missing_required_route(self):
-        for route in (SERVICES, ABOUT):
+        for route in REQUIRED_PAGES:
             with self.subTest(route=route):
-                public = self.temp / route.strip('/')
+                public = self.temp / f'without-{REQUIRED_PAGES[route].lower()}'
                 pages = {key: title for key, title in REQUIRED_PAGES.items() if key != route}
                 write_build(public, pages)
                 json_path = public / 'reports' / 'checks.json'
@@ -101,6 +106,54 @@ class CheckSiteCLITest(unittest.TestCase):
                     errors=[f'{route.lstrip("/")}index.html: required route missing'],
                 )
                 self.assertEqual(json.loads(json_path.read_text(encoding='utf-8')), report)
+
+    def test_homepage_cannot_be_a_redirect(self):
+        write_build(self.public, {SERVICES: 'Services', ABOUT: 'About'})
+        target = BASE_URL + SERVICES
+        (self.public / 'index.html').write_text(
+            f'<meta http-equiv="refresh" content="0; url={target}">'
+            f'<link rel="canonical" href="{target}">',
+            encoding='utf-8',
+        )
+        self.check_site(self.public, errors=['index.html: required homepage is a redirect'])
+
+    def test_template_cta_cannot_satisfy_services_body_contacts(self):
+        template_cta = (
+            f'<div class="actions article-actions"><a href="{BOOKING}?{TRACKING}">Book</a>'
+            f'<a href="{EMAIL}?subject=Ship%20What%20Sells">Email</a></div>'
+        )
+        body_links = SERVICE_LINKS.replace(EMAIL, EMAIL + '.example').replace(BOOKING, BOOKING + '-elsewhere')
+        write_build(self.public, REQUIRED_PAGES, service_links=body_links, service_cta=template_cta)
+        self.check_site(self.public, errors=['services: email route missing', 'services: booking route missing'])
+
+    def test_services_contact_destinations_must_match(self):
+        for expected, replacement, message in (
+            (EMAIL, EMAIL + '.example', 'email route missing'),
+            (BOOKING, BOOKING + '-elsewhere', 'booking route missing'),
+            (BOOKING, 'https://calendly.com.example/rhunterharris/20-minute-consultation', 'booking route missing'),
+            (SCORECARD, 'https://example.com/' + SCORECARD.removeprefix('https://'), 'existing scorecard route missing'),
+            (SCORECARD, SCORECARD + '-elsewhere', 'existing scorecard route missing'),
+        ):
+            with self.subTest(replacement=replacement):
+                links = SERVICE_LINKS.replace(expected, replacement)
+                write_build(self.public, REQUIRED_PAGES, service_links=links)
+                self.check_site(self.public, errors=[f'services: {message}'])
+
+    def test_services_contact_query_keys_must_match(self):
+        for query in ('to=other@example.com', 'cc=other@example.com', '%62cc=other@example.com'):
+            with self.subTest(query=query):
+                links = SERVICE_LINKS.replace('subject=Ship', f'{query}&amp;subject=Ship')
+                write_build(self.public, REQUIRED_PAGES, service_links=links)
+                self.check_site(self.public, errors=['services: email route missing'])
+
+        links = SERVICE_LINKS.replace(f'{BOOKING}?', f'{BOOKING}?unexpected=&amp;')
+        write_build(self.public, REQUIRED_PAGES, service_links=links)
+        self.check_site(self.public, errors=['services: booking route missing'])
+
+    def test_services_queries_are_optional(self):
+        links = ''.join(f'<a href="{destination}">Contact</a>' for destination in (EMAIL, BOOKING, SCORECARD))
+        write_build(self.public, REQUIRED_PAGES, service_links=links)
+        self.check_site(self.public)
 
     def test_broken_internal_reference(self):
         write_build(self.public, REQUIRED_PAGES, '<a href="/missing/">Missing page</a>')
