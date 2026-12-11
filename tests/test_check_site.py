@@ -163,6 +163,78 @@ class CheckSiteCLITest(unittest.TestCase):
         write_build(self.public, REQUIRED_PAGES, f'<a href="{ABOUT}#missing">Missing heading</a>')
         self.check_site(self.public, errors=[f'index.html: missing fragment {ABOUT}#missing'])
 
+    def test_alias_requires_same_origin_and_canonical_destination(self):
+        write_build(self.public, REQUIRED_PAGES)
+        alias = self.public / 'archived' / 'index.html'
+        alias.parent.mkdir()
+        for destination, error in (
+            (BASE_URL + ABOUT, None),
+            ('https://unrelated.example' + ABOUT, 'redirect target has wrong origin'),
+            (BASE_URL.replace('https:', 'http:') + ABOUT, 'redirect target has wrong origin'),
+            (BASE_URL + ABOUT + 'index.html', 'redirect target is not a canonical page'),
+            (BASE_URL + '/share.svg', 'redirect target is not a canonical page'),
+            (BASE_URL + '/archived/', 'redirect target is not a canonical page'),
+        ):
+            with self.subTest(destination=destination):
+                alias.write_text(
+                    f'<link rel="canonical" href="{destination}">'
+                    f'<meta http-equiv="refresh" content="0; url={destination}">',
+                    encoding='utf-8',
+                )
+                errors = [f'archived/index.html: {error}: {destination}'] if error else []
+                self.check_site(self.public, errors=errors)
+
+    def test_duplicate_sitemap_entry_names_url(self):
+        write_build(self.public, REQUIRED_PAGES)
+        sitemap = self.public / 'sitemap.xml'
+        home_entry = f'<url><loc>{BASE_URL}/</loc></url>'
+        sitemap.write_text(
+            sitemap.read_text(encoding='utf-8').replace(home_entry, home_entry * 2),
+            encoding='utf-8',
+        )
+        self.check_site(self.public, errors=[f'sitemap.xml: duplicate canonical entry: {BASE_URL}/'])
+
+    def test_homepage_srcset_checks_each_local_variant(self):
+        write_build(
+            self.public, REQUIRED_PAGES,
+            '<img src="/portrait-small.webp" alt="Portrait" '
+            'srcset="/portrait-small.webp 480w, /portrait-large.webp 960w">',
+        )
+        (self.public / 'portrait-small.webp').touch()
+        large = self.public / 'portrait-large.webp'
+        large.touch()
+        self.check_site(self.public)
+        large.unlink()
+        self.check_site(self.public, errors=['index.html: broken internal reference /portrait-large.webp'])
+
+    def test_local_twitter_image_requires_output(self):
+        write_build(self.public, REQUIRED_PAGES)
+        page = self.public / 'index.html'
+        text = page.read_text(encoding='utf-8')
+        image = BASE_URL + '/twitter-card.webp'
+        page.write_text(
+            text.replace('name="twitter:image" content="/share.svg"', f'name="twitter:image" content="{image}"'),
+            encoding='utf-8',
+        )
+        self.check_site(self.public, errors=[f'index.html: broken internal reference {image}'])
+        (self.public / 'twitter-card.webp').touch()
+        self.check_site(self.public)
+
+    def test_linked_writing_feed_must_be_rss(self):
+        write_build(self.public, REQUIRED_PAGES, '<a href="/posts/index.xml">Writing RSS</a>')
+        feed = self.public / 'posts' / 'index.xml'
+        feed.parent.mkdir()
+        self.check_site(self.public, errors=['index.html: broken internal reference /posts/index.xml'])
+        feed.write_text(
+            f'<rss version="2.0"><channel><title>Writing</title><link>{BASE_URL}/posts/</link>'
+            '<description>Latest articles</description></channel></rss>', encoding='utf-8',
+        )
+        self.check_site(self.public)
+        feed.write_text('<feed/>', encoding='utf-8')
+        self.check_site(self.public, errors=['posts/index.xml: expected an RSS 2.0 feed with a channel'])
+        feed.write_text('<rss version="2.0"><channel>', encoding='utf-8')
+        self.assertRegex(self.run_checker()[0], r'^posts/index\.xml: invalid RSS XML:')
+
     def test_baseline_route_retention(self):
         baseline = self.temp / 'baseline'
         previous_pages = {**REQUIRED_PAGES, '/archived/': 'Archived page'}

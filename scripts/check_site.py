@@ -117,6 +117,15 @@ def resolve_file(root, url):
     return path / 'index.html' if path.is_dir() else path
 
 
+def srcset_urls(value):
+    while match := re.match(r'[\s,]*([^\s,][^\s]*)', value):
+        url = match[1]
+        yield url.rstrip(',')
+        value = value[match.end():]
+        if not url.endswith(','):
+            _, _, value = value.partition(',')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('public', type=Path)
@@ -130,10 +139,12 @@ def main():
     if not pages:
         raise SystemExit('No built HTML found')
     origins = {urlsplit(args.base_url).netloc, 'huntersoftwareconsulting.com', 'www.huntersoftwareconsulting.com'}
+    site_origin = urlsplit(args.base_url)[:2]
     titles = {}
     aliases = 0
     schema_types = Counter()
     references_checked = 0
+    writing_rss_checked = False
 
     def fail(path, message):
         errors.append(f'{path}: {message}')
@@ -144,8 +155,21 @@ def main():
             aliases += 1
             refresh = page.meta['refresh'][0]
             match = re.search(r'url=(.+)$', refresh, re.I)
-            if not match or not resolve_file(root, match[1]).is_file():
+            if not match:
                 fail(relative, 'redirect target missing')
+            else:
+                try:
+                    destination = urljoin(page_url, match[1])
+                    destination_origin = urlsplit(destination)[:2]
+                except ValueError:
+                    fail(relative, f'invalid redirect target {match[1]}')
+                else:
+                    if destination_origin != site_origin:
+                        fail(relative, f'redirect target has wrong origin: {destination}')
+                    else:
+                        target = pages.get(resolve_file(root, destination).relative_to(root))
+                        if target is None or 'refresh' in target.meta or target.canonicals != [destination]:
+                            fail(relative, f'redirect target is not a canonical page: {destination}')
             if len(page.canonicals) != 1 or (match and page.canonicals[0] != match[1]):
                 fail(relative, 'redirect and canonical disagree')
             continue
@@ -186,7 +210,11 @@ def main():
             decorative = img.get('aria-hidden') == 'true' or img.get('role') == 'presentation'
             if 'alt' not in img or (not (img.get('alt') or '').strip() and not decorative):
                 fail(relative, f'image missing alternative text: {img.get("src")}')
-        for ref in page.references + page.meta.get('og:image', []):
+        references = page.references + page.meta.get('og:image', []) + page.meta.get('twitter:image', [])
+        if relative == Path('index.html'):
+            for img in page.images:
+                references.extend(srcset_urls(img.get('srcset') or ''))
+        for ref in references:
             resolved = urljoin(page_url, ref)
             parts = urlsplit(resolved)
             if parts.scheme in ('mailto', 'tel', 'data', 'javascript') or parts.netloc not in origins:
@@ -196,6 +224,15 @@ def main():
             if not target.is_file():
                 fail(relative, f'broken internal reference {ref}')
                 continue
+            if target == root / 'posts/index.xml' and not writing_rss_checked:
+                writing_rss_checked = True
+                try:
+                    feed = ET.parse(target).getroot()
+                except (ET.ParseError, LookupError, OSError) as error:
+                    fail('posts/index.xml', f'invalid RSS XML: {error}')
+                else:
+                    if feed.tag != 'rss' or feed.get('version') != '2.0' or feed.find('channel') is None:
+                        fail('posts/index.xml', 'expected an RSS 2.0 feed with a channel')
             if parts.fragment and target.suffix == '.html':
                 target_page = pages.get(target.relative_to(root))
                 if target_page and unquote(parts.fragment) not in target_page.ids:
@@ -236,7 +273,9 @@ def main():
         except (ET.ParseError, LookupError) as error:
             sitemap_valid = False
             fail('sitemap.xml', f'invalid XML: {error}')
-        for url in sitemap_urls:
+        for url, occurrences in Counter(sitemap_urls).items():
+            if occurrences > 1:
+                fail('sitemap.xml', f'duplicate canonical entry: {url}')
             file = resolve_file(root, url)
             page = pages.get(file.relative_to(root))
             if not page or page.canonicals != [url] or 'refresh' in page.meta or any('noindex' in x for x in page.meta.get('robots', [])):
