@@ -44,6 +44,14 @@ jobs:
         with:
           submodules: recursive
           fetch-depth: 0
+      - name: Checkout pull request base
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: .hugo-baseline
+          submodules: recursive
+          fetch-depth: 0
       - name: Test site tooling
         run: python3 -m unittest discover -s tests -p 'test_*.py' -v
       - name: Check fleet bundle
@@ -92,8 +100,25 @@ jobs:
             --minify \
             --baseURL "$SITE_BASE_URL" \
             --cacheDir "${{ runner.temp }}/hugo_cache"
+      - name: Build the pull request baseline
+        if: github.event_name == 'pull_request'
+        working-directory: .hugo-baseline
+        run: |
+          hugo \
+            --gc \
+            --minify \
+            --baseURL "$SITE_BASE_URL" \
+            --cacheDir "$RUNNER_TEMP/hugo_baseline_cache" \
+            --destination "$RUNNER_TEMP/hugo_baseline_public"
       - name: Validate generated pages
-        run: python3 scripts/check_site.py public --base-url "$SITE_BASE_URL"
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          baseline_args=()
+          if [[ "$EVENT_NAME" == pull_request ]]; then
+            baseline_args=(--baseline "$RUNNER_TEMP/hugo_baseline_public")
+          fi
+          python3 scripts/check_site.py public --base-url "$SITE_BASE_URL" "${baseline_args[@]}"
       - name: Cache save
         id: cache-save
         uses: actions/cache/save@v5
