@@ -43,6 +43,16 @@ Content changes appear on the next build; no template edits are needed.
 
 ## Build checks and deployment
 
+To verify a committed candidate on a Mac in the Offload fleet, start from a clean checkout of the candidate and run:
+
+```sh
+git submodule update --init --recursive
+offload exec --operator --no-local --json --cores 2 --timeout 5m -- \
+    bash scripts/predeploy.sh "$(git rev-parse HEAD)"
+```
+
+Operator mode supplies the Git metadata that the script uses to verify the requested commit and both theme checkouts. The script checks the checksum of the official macOS package, runs Hugo Extended 0.154.4 from a temporary directory, and validates the generated site against the production base URL. The job removes its temporary files on exit. It can verify a local commit before it has been pushed.
+
 `scripts/check_site.py` checks generated links, anchors, metadata, heading structure, image alternative text, JSON-LD relationships, sitemap exclusions and contact destinations, using only Python's standard library. Compare against a previous build with `--baseline /path/to/previous/public`; write JSON with `--json /path/to/checks.json`.
 
 The tooling tests use Python's standard library and run without Hugo or external network access.
