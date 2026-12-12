@@ -159,6 +159,21 @@ class CheckSiteCLITest(unittest.TestCase):
         write_build(self.public, REQUIRED_PAGES, '<a href="/missing/">Missing page</a>')
         self.check_site(self.public, errors=['index.html: broken internal reference /missing/'])
 
+    def test_valueless_meta_content_reports_instead_of_crashing(self):
+        write_build(self.public, REQUIRED_PAGES, '<a href="/missing/">Missing page</a>')
+        page = self.public / 'index.html'
+        text = page.read_text(encoding='utf-8')
+        page.write_text(
+            text.replace('<meta name="description" content="Home description">', '<meta name="description" content>'),
+            encoding='utf-8',
+        )
+        json_path = self.temp / 'checks.json'
+        report = self.check_site(self.public, '--json', json_path, errors=[
+            'index.html: description missing or duplicated',
+            'index.html: broken internal reference /missing/',
+        ])
+        self.assertEqual(json.loads(json_path.read_text(encoding='utf-8')), report)
+
     def test_missing_anchor_on_existing_page(self):
         write_build(self.public, REQUIRED_PAGES, f'<a href="{ABOUT}#missing">Missing heading</a>')
         self.check_site(self.public, errors=[f'index.html: missing fragment {ABOUT}#missing'])

@@ -60,7 +60,7 @@ class Page(HTMLParser):
         if tag == 'meta':
             key = a.get('name') or a.get('property') or a.get('http-equiv')
             if key:
-                self.meta.setdefault(key.lower(), []).append(a.get('content', ''))
+                self.meta.setdefault(key.lower(), []).append(a.get('content') or '')
         if tag == 'link' and a.get('rel') == 'canonical':
             self.canonicals.append(a.get('href', ''))
         if tag in ('a', 'link') and a.get('href'):
